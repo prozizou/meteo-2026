@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; font-family: sans-serif; -webkit-tap-highlight-color: transparent; }
+  #carte { position: absolute; inset: 0; background: var(--fond); }
+  :root { --fond: #EEF2F8; --carte: #FFFFFF; --texte: #1B2030; --texte2: #7A8499; --accent: #2D59EB; }
+  body.nuit { --fond: #0E1320; --carte: #1A2133; --texte: #F1F4FA; --texte2: #8F9AB3; }
+  .barre { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1000; display: flex; align-items: center; gap: 10px;
+           background: var(--carte); border-radius: 18px; padding: 8px 12px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+  .lecture { width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 15px; flex: none; }
+  input[type=range] { flex: 1; accent-color: var(--accent); }
+  .heure { min-width: 64px; text-align: center; font-weight: bold; color: var(--texte); font-size: 13px; }
+  .modes { position: absolute; top: 10px; left: 10px; z-index: 1000; display: flex; gap: 6px; }
+  .mode { border: 0; border-radius: 16px; padding: 7px 12px; font-size: 12px; background: var(--carte); color: var(--texte);
+          box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  .mode.actif { background: var(--accent); color: #fff; font-weight: bold; }
+  .info { position: absolute; top: 50px; left: 10px; right: 10px; z-index: 1000; font-size: 11px; color: var(--texte);
+          background: var(--carte); opacity: .92; border-radius: 12px; padding: 6px 10px; display: none; }
+  .legende { position: absolute; right: 10px; top: 10px; z-index: 1000; width: 90px; height: 8px; border-radius: 4px;
+             background: linear-gradient(90deg, #9fd3ff, #2d7bf0, #23c552, #ffd400, #ff8a00, #e53935); box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  .point { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 rgba(45,89,235,.6);
+           animation: pulse 2s infinite; margin: -10px 0 0 -10px; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(45,89,235,.55); } 70% { box-shadow: 0 0 0 16px rgba(45,89,235,0); } 100% { box-shadow: 0 0 0 0 rgba(45,89,235,0); } }
+  .leaflet-control-attribution { font-size: 9px; }
+  body.compact .modes .mode { padding: 6px 10px; }
+  body.rtl .barre { flex-direction: row-reverse; }
+</style>
+</head>
+<body>
+<div id="carte"></div>
+<div class="modes"><button class="mode actif" id="bPrev"></button><button class="mode" id="bRadar"></button></div>
+<div class="legende"></div>
+<div class="info" id="info"></div>
+<div class="barre"><button class="lecture" id="lecture">❚❚</button><input type="range" id="curseur" min="0" max="0" value="0"><div class="heure" id="heure">--:--</div></div>
+<script>
+/*CONFIG*/
+var C = window.CONFIG || {lat: 15.65, lon: -13.25, nuit: false, rtl: false, compact: true, t: {}};
+var T = C.t || {};
+var carte, fond, marqueur, image, couches = [], cadres = [], index = 0, lecture = true, minuteur = null, mode = 'prevision';
+
+function el(id) { return document.getElementById(id); }
+function chiffres(s) { return C.chiffres ? String(s).replace(/[0-9]/g, function (d) { return C.chiffres.charAt(+d); }) : s; }
+
+function initialiser() {
+  document.body.className = (C.nuit ? 'nuit ' : '') + (C.rtl ? 'rtl ' : '') + (C.compact ? 'compact' : '');
+  el('bPrev').textContent = T.prevision || 'Forecast';
+  el('bRadar').textContent = T.radar || 'Radar';
+  carte = L.map('carte', {zoomControl: false, attributionControl: true}).setView([C.lat, C.lon], C.compact ? 7 : 8);
+  carte.attributionControl.setPrefix('');
+  fondCarte();
+  marqueur = L.marker([C.lat, C.lon], {icon: L.divIcon({className: '', html: '<div class="point"></div>'}), interactive: false}).addTo(carte);
+  el('bPrev').onclick = function () { changerMode('prevision'); };
+  el('bRadar').onclick = function () { changerMode('radar'); };
+  el('lecture').onclick = function () { lecture = !lecture; el('lecture').textContent = lecture ? '❚❚' : '▶'; };
+  el('curseur').oninput = function () { lecture = false; el('lecture').textContent = '▶'; afficher(+this.value); };
+  changerMode('prevision');
+  minuteur = setInterval(function () { if (lecture && cadres.length > 1) afficher((index + 1) % cadres.length); }, 650);
+}
+
+function webgl() {
+  try { var c = document.createElement('canvas'); return !!(window.WebGLRenderingContext && (c.getContext('webgl') || c.getContext('experimental-webgl'))); }
+  catch (e) { return false; }
+}
+
+/* Fond de carte gratuit et sans clé : OpenFreeMap (vectoriel), sinon tuiles OpenStreetMap */
+function fondCarte() {
+  if (fond) carte.removeLayer(fond);
+  var osm = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  if (window.maplibregl && L.maplibreGL && webgl()) {
+    try {
+      fond = L.maplibreGL({
+        style: 'https://tiles.openfreemap.org/styles/' + (C.nuit ? 'dark' : 'positron'),
+        attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> ' + osm,
+        interactive: false
+      }).addTo(carte);
+      return;
+    } catch (e) { }
+  }
+  fond = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 12, attribution: osm}).addTo(carte);
+}
+
+function nettoyer() {
+  couches.forEach(function (c) { carte.removeLayer(c); });
+  couches = []; cadres = []; index = 0;
+  if (image) { carte.removeLayer(image); image = null; }
+  el('info').style.display = 'none';
+}
+
+function changerMode(m) {
+  mode = m;
+  el('bPrev').className = 'mode' + (m === 'prevision' ? ' actif' : '');
+  el('bRadar').className = 'mode' + (m === 'radar' ? ' actif' : '');
+  nettoyer();
+  el('heure').textContent = T.chargement || '…';
+  if (m === 'prevision') chargerPrevision(); else chargerRadar();
+}
+
+function erreur() { el('heure').textContent = '—'; el('info').textContent = T.erreur || 'Error'; el('info').style.display = 'block'; }
+
+/* ---------- Prévision : grille Open-Meteo interpolée, 12 h ---------- */
+var N = 9, PAS = 0.35;
+function couleur(v) {
+  var s = [[0.05, 159, 211, 255, 0], [0.3, 159, 211, 255, 0.55], [1, 45, 123, 240, 0.7], [2.5, 35, 197, 82, 0.75], [5, 255, 212, 0, 0.8], [10, 255, 138, 0, 0.85], [20, 229, 57, 53, 0.9]];
+  if (v < s[0][0]) return null;
+  for (var i = 1; i < s.length; i++) {
+    if (v <= s[i][0]) {
+      var a = s[i - 1], b = s[i], f = (v - a[0]) / (b[0] - a[0]);
+      return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f, a[4] + (b[4] - a[4]) * f];
+    }
+  }
+  var d = s[s.length - 1]; return [d[1], d[2], d[3], d[4]];
+}
+
+function chargerPrevision() {
+  var la = [], lo = [], demi = (N - 1) / 2;
+  for (var i = 0; i < N; i++) for (var j = 0; j < N; j++) {
+    la.push((C.lat + (demi - i) * PAS).toFixed(3)); lo.push((C.lon + (j - demi) * PAS).toFixed(3));
+  }
+  var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.join(',') + '&longitude=' + lo.join(',') +
+      '&hourly=precipitation&forecast_hours=13&timezone=auto';
+  fetch(url).then(function (r) { return r.json(); }).then(function (d) {
+    if (mode !== 'prevision') return;
+    if (!Array.isArray(d)) d = [d];
+    var heures = d[0].hourly.time, canvas = document.createElement('canvas'), W = 192;
+    canvas.width = W; canvas.height = W;
+    var ctx = canvas.getContext('2d');
+    for (var h = 0; h < heures.length; h++) {
+      var g = [];
+      for (var k = 0; k < N * N; k++) g.push((d[k] && d[k].hourly.precipitation[h]) || 0);
+      var img = ctx.createImageData(W, W);
+      for (var y = 0; y < W; y++) for (var x = 0; x < W; x++) {
+        var gy = y / (W - 1) * (N - 1), gx = x / (W - 1) * (N - 1);
+        var y0 = Math.floor(gy), x0 = Math.floor(gx), y1 = Math.min(N - 1, y0 + 1), x1 = Math.min(N - 1, x0 + 1);
+        var fy = gy - y0, fx = gx - x0;
+        var v = g[y0 * N + x0] * (1 - fx) * (1 - fy) + g[y0 * N + x1] * fx * (1 - fy) + g[y1 * N + x0] * (1 - fx) * fy + g[y1 * N + x1] * fx * fy;
+        var c = couleur(v);
+        if (c) {
+          var bord = Math.min(x, y, W - 1 - x, W - 1 - y) / (W * 0.12), p = (y * W + x) * 4;
+          img.data[p] = c[0]; img.data[p + 1] = c[1]; img.data[p + 2] = c[2]; img.data[p + 3] = 255 * c[3] * Math.min(1, bord);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      cadres.push({url: canvas.toDataURL(), libelle: h === 0 ? (T.maintenant || 'Now') : chiffres(heures[h].substring(11, 16))});
+    }
+    var m = (demi + 0.5) * PAS;
+    image = L.imageOverlay(cadres[0].url, [[C.lat - m, C.lon - m], [C.lat + m, C.lon + m]], {opacity: 0.85, attribution: 'Open-Meteo'}).addTo(carte);
+    el('curseur').max = cadres.length - 1;
+    afficher(0);
+  }).catch(erreur);
+}
+
+/* ---------- Radar : RainViewer, 2 dernières heures ---------- */
+function chargerRadar() {
+  el('info').textContent = T.info || ''; el('info').style.display = T.info ? 'block' : 'none';
+  fetch('https://api.rainviewer.com/public/weather-maps.json').then(function (r) { return r.json(); }).then(function (d) {
+    if (mode !== 'radar') return;
+    var passe = (d.radar && d.radar.past) || [];
+    passe.forEach(function (f) {
+      var c = L.tileLayer(d.host + f.path + '/256/{z}/{x}/{y}/2/1_1.png', {opacity: 0, maxNativeZoom: 7, maxZoom: 12,
+        attribution: '<a href="https://www.rainviewer.com/">RainViewer</a>'}).addTo(carte);
+      couches.push(c);
+      var t = new Date(f.time * 1000);
+      cadres.push({libelle: chiffres(('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2))});
+    });
+    if (!cadres.length) return erreur();
+    el('curseur').max = cadres.length - 1;
+    afficher(cadres.length - 1);
+  }).catch(erreur);
+}
+
+function afficher(i) {
+  if (!cadres.length) return;
+  index = i;
+  el('curseur').value = i;
+  el('heure').textContent = cadres[i].libelle;
+  if (mode === 'prevision' && image) image.setUrl(cadres[i].url);
+  if (mode === 'radar') couches.forEach(function (c, k) { c.setOpacity(k === i ? 0.75 : 0); });
+}
+
+/* Appelé depuis Java quand le lieu ou le thème change */
+function deplacer(lat, lon, nuit) {
+  var themeChange = nuit !== C.nuit;
+  C.lat = lat; C.lon = lon; C.nuit = nuit;
+  document.body.classList.toggle('nuit', nuit);
+  if (themeChange) fondCarte();
+  carte.setView([lat, lon], carte.getZoom());
+  marqueur.setLatLng([lat, lon]);
+  changerMode(mode);
+}
+
+if (window.L) initialiser(); else window.onload = function () { if (window.L) initialiser(); else erreur(); };
+</script>
+</body>
+</html>
