@@ -12,12 +12,14 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashMap;
 
 /** Bounded local snapshots; never contacts a network or changes alert/widget state. */
 public final class AtlasOffline {
     private static final String PREFIX = "atlas_offline_v1_";
     private static final long MAX_AGE = 48L * 60 * 60 * 1000;
     private static final int MAX_PLACES = 20;
+    private static final int MAX_TOTAL_CHARS = 2000000;
     private AtlasOffline() {}
 
     private static SharedPreferences prefs(Context c) {
@@ -96,16 +98,27 @@ public final class AtlasOffline {
         String target = key(name, lat, lon);
         SharedPreferences.Editor edit = p.edit();
         ArrayList<String> keys = new ArrayList<>();
+        Map<String, Long> stamps = new HashMap<>();
+        int total = raw.length();
         Map<String, ?> entries = p.getAll();
         for (Map.Entry<String, ?> entry : entries.entrySet()) {
             String k = entry.getKey();
             if (!k.startsWith(PREFIX) || k.equals(target)) continue;
             Object value = entry.getValue();
             if (!(value instanceof String) || !valid((String)value)) edit.remove(k);
-            else keys.add(k);
+            else {
+                String snapshot = (String)value;
+                keys.add(k);
+                stamps.put(k, timestamp(snapshot));
+                total += snapshot.length();
+            }
         }
-        Collections.sort(keys, (a,b) -> Long.compare(timestamp((String)entries.get(a)), timestamp((String)entries.get(b))));
-        while (keys.size() >= MAX_PLACES) edit.remove(keys.remove(0));
+        Collections.sort(keys, (a,b) -> Long.compare(stamps.get(a), stamps.get(b)));
+        while (keys.size() >= MAX_PLACES || total > MAX_TOTAL_CHARS) {
+            String oldest = keys.remove(0);
+            total -= ((String)entries.get(oldest)).length();
+            edit.remove(oldest);
+        }
         edit.putString(target, raw).apply();
     }
     public static void remove(Context c, String name, double lat, double lon) {
