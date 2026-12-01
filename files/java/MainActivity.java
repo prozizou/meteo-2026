@@ -714,6 +714,9 @@ public class MainActivity extends AppCompatActivity {
 			_afficherRadar(_donnees);
 			_afficherAlertes(_donnees);
 			
+			// --- Atlas Intelligence (local forecast summary) ---
+			AtlasIntelligence.render(this, linear_details, _donnees);
+
 			// --- Statut ---
 			progressbar_chargement.setVisibility(android.view.View.GONE);
 			Finitions.arreter(textview_actualiser);
