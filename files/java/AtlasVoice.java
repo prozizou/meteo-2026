@@ -90,12 +90,17 @@ public final class AtlasVoice {
 
     public void stop() {
         generation++;
+        main.removeCallbacksAndMessages(null);
         busy = false;
         speaking = false;
         TextToSpeech previous = engine;
         engine = null;
-        if (previous != null) { previous.stop(); previous.shutdown(); }
+        if (previous != null) {
+            try { previous.stop(); } catch (RuntimeException ignored) {}
+            try { previous.shutdown(); } catch (RuntimeException ignored) {}
+        }
         if (play != null) play.setText(tr("Écouter le bulletin", "Listen to forecast"));
+        if (status != null) message(tr("Prêt à écouter", "Ready to listen"));
     }
 
     private void message(String value) { if (status != null) status.setText(value); }
@@ -173,6 +178,9 @@ public final class AtlasVoice {
             speaking = true;
             if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "atlas_" + token) != TextToSpeech.SUCCESS)
                 throw new IllegalStateException();
+            main.postDelayed(() -> {
+                if (token == generation && busy) failed(token, tr("Lecture interrompue : délai dépassé.", "Playback stopped: timeout."));
+            }, 120000L);
         } catch (RuntimeException e) {
             failed(token, tr("Synthèse vocale indisponible.", "Speech synthesis unavailable."));
         }
