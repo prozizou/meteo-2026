@@ -269,13 +269,20 @@ public final class Alertes {
         if (sLat.isEmpty() || sLon.isEmpty()) return;
         double lat = Double.parseDouble(sLat);
         double lon = Double.parseDouble(sLon);
+        String ville = pr.getString("alerte_ville", "");
+        String requestedUnits = Reglages.parametresUrl(c);
         JSONObject paquet = new JSONObject();
-        paquet.put("ville", pr.getString("alerte_ville", ""));
+        paquet.put("ville", ville);
+        paquet.put("latitude", lat);
+        paquet.put("longitude", lon);
         paquet.put("meteo", new JSONObject(get(urlMeteo(c, lat, lon))));
         try {
             paquet.put("air", new JSONObject(get(urlAir(lat, lon))));
         } catch (Exception e) {
         }
+        // Discard work if location or units changed during the network request.
+        if (!sLat.equals(pr.getString("alerte_lat", "")) || !sLon.equals(pr.getString("alerte_lon", ""))
+                || !ville.equals(pr.getString("alerte_ville", "")) || !requestedUnits.equals(Reglages.parametresUrl(c))) return;
         paquet.put("maj", System.currentTimeMillis());
         // Widget de l'écran d'accueil
         pr.edit().putString("widget_meteo", paquet.toString()).apply();
@@ -283,7 +290,9 @@ public final class Alertes {
         if (!auMoinsUne(c)) return;
         int id = 100;
         for (Alerte a : calculer(c, paquet)) {
-            String deja = "notifiee_" + a.cle;
+            if (!sLat.equals(pr.getString("alerte_lat", "")) || !sLon.equals(pr.getString("alerte_lon", ""))
+                    || !requestedUnits.equals(Reglages.parametresUrl(c))) return;
+            String deja = "notifiee_" + String.format(Locale.US, "%.4f_%.4f_", lat, lon) + a.cle;
             if (!pr.getBoolean(deja, false)) {
                 notifier(c, a.titre, icone(a.type) + " " + a.texte, id + indexType(a.type));
                 pr.edit().putBoolean(deja, true).apply();

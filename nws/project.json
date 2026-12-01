@@ -1,17 +1,17 @@
 {
-  "color_accent": -1.2409355E7,
-  "color_control_highlight": 5.41238773E8,
-  "color_control_normal": -7288071.0,
-  "color_primary": -1.6048577E7,
-  "color_primary_dark": -1.6048577E7,
+  "color_accent": -12409355,
+  "color_control_highlight": 541238773,
+  "color_control_normal": -7288071,
+  "color_primary": -16048577,
+  "color_primary_dark": -16048577,
   "custom_icon": true,
   "isIconAdaptive": false,
-  "my_app_name": "Météo Atlas",
+  "my_app_name": "Météo Pro Atlas",
   "my_sc_pkg_name": "com.meteo.atlas",
   "my_sc_reg_dt": "20261109203000",
   "my_ws_name": "MeteoAtlas",
   "sc_id": "736",
-  "sc_ver_code": "12",
-  "sc_ver_name": "1.0",
-  "sketchware_ver": 162.0
+  "sc_ver_code": "15",
+  "sc_ver_name": "1.1",
+  "sketchware_ver": 162
 }
