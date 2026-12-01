@@ -130,6 +130,11 @@ public final class Radar {
             }
         });
         d.setContentView(cadre);
+        d.setOnDismissListener(dialog -> {
+            w.stopLoading();
+            cadre.removeView(w);
+            w.destroy();
+        });
         d.show();
     }
 }
