@@ -47,6 +47,7 @@ public class MainActivity extends AppCompatActivity {
 	private String displayedPayload = "";
 	private boolean weatherHidden = false;
 	private AtlasVoice atlasVoice;
+	private AtlasAssistant atlasAssistant;
 	
 	private ScrollView vscroll_main;
 	private LinearLayout linear_contenu;
@@ -116,6 +117,7 @@ public class MainActivity extends AppCompatActivity {
 	@Override
 	protected void onDestroy() {
 		if (atlasVoice != null) atlasVoice.hide();
+		if (atlasAssistant != null) atlasAssistant.hide();
 		super.onDestroy();
 	}
 
@@ -623,6 +625,7 @@ public class MainActivity extends AppCompatActivity {
 
 	private void _masquerDonneesMeteo() {
 		if (atlasVoice != null) atlasVoice.hide();
+		if (atlasAssistant != null) atlasAssistant.hide();
 		displayedPayload = "";
 		saverSnapshot = false;
 		weatherHidden = true;
@@ -842,6 +845,9 @@ public class MainActivity extends AppCompatActivity {
 			// --- Atlas Voice: user-initiated local weather bulletin ---
 			if (atlasVoice == null) atlasVoice = new AtlasVoice(this);
 			atlasVoice.render(linear_details, _donnees, offlineSnapshot);
+			// --- Atlas Assistant: local supported weather questions ---
+			if (atlasAssistant == null) atlasAssistant = new AtlasAssistant(this);
+			atlasAssistant.render(linear_details, _donnees, offlineSnapshot);
 
 			// --- Statut ---
 			progressbar_chargement.setVisibility(android.view.View.GONE);
