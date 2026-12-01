@@ -40,7 +40,17 @@ public class MainActivity extends AppCompatActivity {
 	private String nomVille = "";
 	private double lieuActif = 0;
 	private String villePerso = "";
-	private double requete = 0;
+	private volatile double requete = 0;
+	private Runnable annulerLocalisation;
+	private boolean logicInitialized;
+	private final Handler freshnessHandler = new Handler(Looper.getMainLooper());
+	private final Runnable freshnessCheck = new Runnable() {
+		@Override public void run() {
+			if (isDestroyed() || isFinishing()) return;
+			_verifierFraicheur();
+			freshnessHandler.postDelayed(this, 60000L);
+		}
+	};
 	private boolean seizeJours = false;
 	private boolean offlineSnapshot = false;
 	private boolean saverSnapshot = false;
@@ -109,13 +119,26 @@ public class MainActivity extends AppCompatActivity {
 	}
 	
 	@Override
+	protected void onStart() {
+		super.onStart();
+		freshnessHandler.removeCallbacks(freshnessCheck);
+		freshnessHandler.post(freshnessCheck);
+	}
+
+	@Override
 	protected void onStop() {
+		freshnessHandler.removeCallbacks(freshnessCheck);
 		if (atlasVoice != null) atlasVoice.stop();
 		super.onStop();
 	}
 
 	@Override
 	protected void onDestroy() {
+		requete++;
+		_annulerLocalisation();
+		freshnessHandler.removeCallbacksAndMessages(null);
+		Finitions.arreter(textview_actualiser);
+		if (linear_radar != null) _masquerRadarHorsConnexion();
 		if (atlasVoice != null) atlasVoice.hide();
 		if (atlasAssistant != null) atlasAssistant.hide();
 		super.onDestroy();
@@ -177,6 +200,8 @@ public class MainActivity extends AppCompatActivity {
 	}
 	
 	private void initializeLogic() {
+		if (logicInitialized || isDestroyed() || isFinishing()) return;
+		logicInitialized = true;
 		// ===== Météo Atlas : langue, thème, textes et cache =====
 		Langue.init(this);
 		final float dp = getResources().getDisplayMetrics().density;
@@ -307,7 +332,15 @@ public class MainActivity extends AppCompatActivity {
 		_demarrerLocalisation(false);
 	}
 
+	private void _annulerLocalisation() {
+		Runnable cancellation = annulerLocalisation;
+		annulerLocalisation = null;
+		if (cancellation != null) cancellation.run();
+	}
+
 	private void _demarrerLocalisation(final boolean force) {
+		if (isFinishing() || isDestroyed()) return;
+		_annulerLocalisation();
 		// ===== Détection de la position de l'utilisateur =====
 		lieuActif = -1;
 		villePerso = "";
@@ -321,6 +354,8 @@ public class MainActivity extends AppCompatActivity {
 		boolean cachePosition = _afficherCacheHorsConnexion("", 0, 0);
 		if (!cachePosition) {
 			_masquerDonneesMeteo();
+			textview_ville.setText(Langue.t("ma_position"));
+			textview_date.setText("");
 			textview_statut.setText("📍 " + Langue.t("statut_detection"));
 		}
 		progressbar_chargement.setVisibility(android.view.View.VISIBLE);
@@ -369,11 +404,7 @@ public class MainActivity extends AppCompatActivity {
 			public void onLocationChanged(android.location.Location position) {
 				if (termine[0]) return;
 				termine[0] = true;
-				minuteur.removeCallbacksAndMessages(null);
-				try {
-					lm.removeUpdates(this);
-				} catch (Exception e) {
-				}
+				_annulerLocalisation();
 				if (lieuActif >= 0 || localisationRequete != requete) return; // demande de localisation périmée
 				_chargerMeteo(position.getLatitude(), position.getLongitude(), true, force);
 			}
@@ -390,6 +421,11 @@ public class MainActivity extends AppCompatActivity {
 			public void onProviderDisabled(String fournisseur) {
 			}
 		};
+		annulerLocalisation = () -> {
+			termine[0] = true;
+			minuteur.removeCallbacksAndMessages(null);
+			try { lm.removeUpdates(ecouteur); } catch (RuntimeException ignored) {}
+		};
 		try {
 			if (reseauActif) {
 				lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 0, 0, ecouteur, android.os.Looper.getMainLooper());
@@ -397,8 +433,8 @@ public class MainActivity extends AppCompatActivity {
 			if (gpsActif) {
 				lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 0, 0, ecouteur, android.os.Looper.getMainLooper());
 			}
-		} catch (SecurityException e) {
-			termine[0] = true;
+		} catch (RuntimeException e) {
+			_annulerLocalisation();
 			_chargerMeteo(0, 0, false, force);
 			return;
 		}
@@ -406,11 +442,7 @@ public class MainActivity extends AppCompatActivity {
 			@Override
 			public void run() {
 				if (termine[0]) return;
-				termine[0] = true;
-				try {
-					lm.removeUpdates(ecouteur);
-				} catch (Exception e) {
-				}
+				_annulerLocalisation();
 				if (lieuActif >= 0 || localisationRequete != requete) return;
 				if (ancienne != null) {
 					_chargerMeteo(ancienne.getLatitude(), ancienne.getLongitude(), true, force);
@@ -428,6 +460,8 @@ public class MainActivity extends AppCompatActivity {
 	}
 
 	private void _chargerMeteo(final double _latitude, final double _longitude, final boolean _positionConnue, final boolean force) {
+		if (isDestroyed() || isFinishing()) return;
+		_annulerLocalisation();
 		// ===== Téléchargement des données (ville + météo Open-Meteo) =====
 		progressbar_chargement.setVisibility(android.view.View.VISIBLE);
 		Finitions.tourner(textview_actualiser);
@@ -461,6 +495,7 @@ public class MainActivity extends AppCompatActivity {
 			public void run() {
 				class Http {
 					String get(String adresse) throws Exception {
+						if (numeroRequete != requete) throw new java.io.InterruptedIOException("Superseded forecast request");
 						java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(adresse).openConnection();
 						c.setConnectTimeout(15000);
 						c.setReadTimeout(20000);
@@ -473,8 +508,13 @@ public class MainActivity extends AppCompatActivity {
 							java.io.BufferedReader lecteur = new java.io.BufferedReader(new java.io.InputStreamReader(flux, "UTF-8"));
 							StringBuilder sb = new StringBuilder();
 							String ligne;
-							while ((ligne = lecteur.readLine()) != null) sb.append(ligne);
-							lecteur.close();
+							try {
+								while ((ligne = lecteur.readLine()) != null) {
+									if (numeroRequete != requete) throw new java.io.InterruptedIOException("Superseded forecast request");
+									if (sb.length() + ligne.length() > 2000000) throw new java.io.IOException("Forecast response too large");
+									sb.append(ligne);
+								}
+							} finally { lecteur.close(); }
 							if (code >= 400) throw new Exception("HTTP " + code);
 							return sb.toString();
 						} finally {
@@ -556,7 +596,7 @@ public class MainActivity extends AppCompatActivity {
 					runOnUiThread(new Runnable() {
 						@Override
 						public void run() {
-							if (numeroRequete != requete) return; // résultat périmé (autre lieu choisi)
+							if (numeroRequete != requete || isDestroyed() || isFinishing()) return; // résultat périmé
 							latitude = fLat;
 							longitude = fLon;
 							nomVille = fVille;
@@ -585,7 +625,7 @@ public class MainActivity extends AppCompatActivity {
 					runOnUiThread(new Runnable() {
 						@Override
 						public void run() {
-							if (numeroRequete != requete) return;
+							if (numeroRequete != requete || isDestroyed() || isFinishing()) return;
 							progressbar_chargement.setVisibility(android.view.View.GONE);
 							Finitions.arreter(textview_actualiser);
 							if (!_afficherCacheHorsConnexion(perso, latDepart, lonDepart)) {
@@ -606,7 +646,17 @@ public class MainActivity extends AppCompatActivity {
 		offlineSnapshot = true;
 		saverSnapshot = true;
 		_afficherMeteo(raw);
-		return !weatherHidden && raw.equals(displayedPayload);
+		if (weatherHidden || !raw.equals(displayedPayload)) return false;
+		try {
+			JSONObject packet = new JSONObject(raw);
+			double la = packet.getDouble("latitude"), lo = packet.getDouble("longitude");
+			String city = packet.getString("ville");
+			Alertes.memoriserPosition(getApplicationContext(), la, lo, city);
+			getSharedPreferences("meteo_atlas", MODE_PRIVATE).edit().putString("widget_meteo", raw).apply();
+			WidgetMeteo.dessiner(getApplicationContext());
+			if (Alertes.auMoinsUne(this) || WidgetMeteo.present(this)) Alertes.planifier(this);
+		} catch (Exception ignored) {}
+		return true;
 	}
 
 	private boolean _afficherCacheHorsConnexion(String nom, double lat, double lon) {
@@ -621,6 +671,26 @@ public class MainActivity extends AppCompatActivity {
 		offlineSnapshot = true;
 		_afficherMeteo(raw);
 		return !weatherHidden && raw.equals(displayedPayload);
+	}
+
+	private void _verifierFraicheur() {
+		if (!logicInitialized || weatherHidden || displayedPayload.isEmpty()) return;
+		try {
+			JSONObject packet = new JSONObject(displayedPayload);
+			long age = System.currentTimeMillis() - packet.optLong("maj", 0);
+			if (age > 48L * 3600000L || age < -300000L) {
+				_masquerDonneesMeteo();
+				textview_date.setText("");
+				textview_statut.setText(AtlasOffline.unavailable());
+			} else if (!offlineSnapshot && (age > 30L * 60000L || AtlasOffline.disconnected(this))) {
+				offlineSnapshot = true;
+				saverSnapshot = false;
+				_afficherMeteo(displayedPayload);
+			} else if (saverSnapshot && AtlasOffline.disconnected(this)) {
+				saverSnapshot = false;
+				_afficherMeteo(displayedPayload);
+			}
+		} catch (Exception ignored) {}
 	}
 
 	private void _masquerDonneesMeteo() {
@@ -1890,6 +1960,7 @@ public class MainActivity extends AppCompatActivity {
 				} else {
 					Alertes.annuler(getApplicationContext());
 				}
+				_verifierFraicheur();
 				if (!offlineSnapshot && !displayedPayload.isEmpty()) _afficherAlertes(displayedPayload);
 			}
 		})
